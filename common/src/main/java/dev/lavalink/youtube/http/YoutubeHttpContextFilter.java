@@ -43,6 +43,10 @@ public class YoutubeHttpContextFilter extends BaseYoutubeHttpContextFilter {
     this.tokenTracker = tokenTracker;
   }
 
+  public YoutubeAccessTokenTracker getTokenTracker() {
+    return tokenTracker;
+  }
+
   public void setOauth2Handler(@NotNull YoutubeOauth2Handler oauth2Handler) {
     this.oauth2Handler = oauth2Handler;
   }

@@ -62,11 +62,24 @@ public class YoutubeAccessTokenTracker {
     return visitorId;
   }
 
+  /**
+   * Forces a new visitor id on the next request.
+   * @param rejected The visitor id that got the 403. Ignored if it was already replaced.
+   */
+  public void discardVisitorId(String rejected) {
+    synchronized (tokenLock) {
+      if (rejected != null && rejected.equals(visitorId)) {
+        // keep the old id, in case fetching a new one fails
+        lastVisitorIdUpdate = 0;
+      }
+    }
+  }
+
   public boolean isTokenFetchContext(@NotNull HttpClientContext context) {
     return context.removeAttribute(TOKEN_FETCH_CONTEXT_ATTRIBUTE) == Boolean.TRUE;
   }
 
-  private String fetchVisitorId() throws IOException {
+  protected String fetchVisitorId() throws IOException {
     try (HttpInterface httpInterface = httpInterfaceManager.getInterface()) {
       httpInterface.getContext().setAttribute(TOKEN_FETCH_CONTEXT_ATTRIBUTE, true);
 

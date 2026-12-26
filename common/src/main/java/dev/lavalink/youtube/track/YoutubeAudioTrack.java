@@ -16,6 +16,7 @@ import dev.lavalink.youtube.*;
 import dev.lavalink.youtube.UrlTools.UrlInfo;
 import dev.lavalink.youtube.cipher.ScriptExtractionException;
 import dev.lavalink.youtube.clients.skeleton.Client;
+import dev.lavalink.youtube.http.YoutubeAccessTokenTracker;
 import dev.lavalink.youtube.oauth.InjectedToken;
 import dev.lavalink.youtube.oauth.OauthClient;
 import dev.lavalink.youtube.oauth.OauthConstants;
@@ -52,6 +53,7 @@ public class YoutubeAudioTrack extends DelegatedAudioTrack {
   // If an error is thrown and the executor's position is larger than this number,
   // the stream URL will not be renewed.
   public static long BAD_STREAM_POSITION_THRESHOLD_MS = 3000;
+  private static final int VISITOR_ID_RETRIES = 3;
 
   private final YoutubeAudioSourceManager sourceManager;
 
@@ -102,35 +104,51 @@ public class YoutubeAudioTrack extends DelegatedAudioTrack {
       }
 
       List<ClientException> exceptions = new ArrayList<>();
+      YoutubeAccessTokenTracker tokenTracker = sourceManager.getContextFilter().getTokenTracker();
+      int visitorIdRetries = 0;
 
       for (Client client : clients) {
         if (!client.supportsFormatLoading()) {
           continue;
         }
 
-        httpInterface.getContext().setAttribute(OauthConstants.OAUTH_CLIENT_TYPE_CONTEXT_ATTRIBUTE, client.getOauthClient());
+        while (true) {
+          httpInterface.getContext().setAttribute(OauthConstants.OAUTH_CLIENT_TYPE_CONTEXT_ATTRIBUTE, client.getOauthClient());
+          String visitorId = tokenTracker.getVisitorId();
 
-        try {
-          processWithClient(localExecutor, httpInterface, client, 0);
-          return;
-        } catch (CannotBeLoaded e) {
-          throw e;
-        } catch (Exception e) {
-          if (e instanceof ScriptExtractionException) {
-            // If we're still early in playback, we can try another client
-            if (localExecutor.getPosition() >= BAD_STREAM_POSITION_THRESHOLD_MS) {
-              throw e;
+          try {
+            processWithClient(localExecutor, httpInterface, client, 0);
+            return;
+          } catch (CannotBeLoaded e) {
+            throw e;
+          } catch (Exception e) {
+            if (e instanceof ScriptExtractionException) {
+              // If we're still early in playback, we can try another client
+              if (localExecutor.getPosition() >= BAD_STREAM_POSITION_THRESHOLD_MS) {
+                throw e;
+              }
+            } else if ("Not success status code: 403".equals(e.getMessage()) ||
+                    "Invalid status code for player api response: 400".equals(e.getMessage())) {
+              // As long as the executor position has not surpassed the threshold for which
+              // a stream is considered unrecoverable, we can try to renew the playback URL with
+              // another client.
+              if (localExecutor.getPosition() >= BAD_STREAM_POSITION_THRESHOLD_MS) {
+                throw e;
+              }
             }
-          } else if ("Not success status code: 403".equals(e.getMessage()) ||
-                  "Invalid status code for player api response: 400".equals(e.getMessage())) {
-            // As long as the executor position has not surpassed the threshold for which
-            // a stream is considered unrecoverable, we can try to renew the playback URL with
-            // another client.
-            if (localExecutor.getPosition() >= BAD_STREAM_POSITION_THRESHOLD_MS) {
-              throw e;
+
+            // Some visitor ids get a 403 on every stream. Get a new one instead of failing until it expires.
+            if ("Not success status code: 403".equals(e.getMessage()) && !client.requirePlayerScript() &&
+                    visitorIdRetries < VISITOR_ID_RETRIES) {
+              visitorIdRetries++;
+              log.info("Client {} got a 403 for {}, retrying with a new visitor id", client.getIdentifier(), getIdentifier());
+              tokenTracker.discardVisitorId(visitorId);
+              continue;
             }
+
+            exceptions.add(new ClientException(e.getMessage(), client, e));
+            break;
           }
-          exceptions.add(new ClientException(e.getMessage(), client, e));
         }
       }
 
